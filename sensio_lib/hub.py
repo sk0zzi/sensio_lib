@@ -10,18 +10,21 @@ from sensio_lib.exceptions import SensioConnectionError
 from sensio_lib.dimmer import Dimmer
 from sensio_lib.light import Light
 from sensio_lib.message import HubIdentity, parse_hub_identity, parse_rsn_message
+from sensio_lib.relay import Relay
 from sensio_lib.scene import Scene
 from sensio_lib.socket_manager import SocketManager
 from sensio_lib.thermostat import Thermostat
 
 logger = logging.getLogger(__name__)
 
+StatefulDevice = Relay | Dimmer | Thermostat
+
 
 class Hub:
     """Local controller for a Sensio smart house system.
 
     Manages the socket connection to the physical controller and provides
-    access to lights and scenes. Device data is supplied via connect(),
+    access to devices and scenes. Device data is supplied via connect(),
     typically from cached data originally fetched through SensioApi.
 
     On connect, the hub starts a background listener. The first message
@@ -34,12 +37,13 @@ class Hub:
         self._socket_manager = SocketManager(server_address)
         self._zones: dict[str, str] = {}
         self._lights: list[Light] = []
+        self._switches: list[Relay] = []
         self._dimmers: list[Dimmer] = []
         self._thermostats: list[Thermostat] = []
         self._scenes: list[Scene] = []
-        self._device_registry: dict[int, Light | Dimmer | Thermostat] = {}
+        self._device_registry: dict[int, StatefulDevice] = {}
         self._hub_identity: HubIdentity | None = None
-        self._state_callback: Callable[[Light | Dimmer | Thermostat], None] | None = None
+        self._state_callback: Callable[[StatefulDevice], None] | None = None
         self._identity_ready: asyncio.Event | None = None
 
     @property
@@ -48,7 +52,7 @@ class Hub:
         return self._hub_identity
 
     def set_state_callback(
-        self, callback: Callable[[Light | Dimmer | Thermostat], None]
+        self, callback: Callable[[StatefulDevice], None]
     ) -> None:
         """Set the callback invoked when any registered device's state changes.
 
@@ -98,7 +102,7 @@ class Hub:
         """Parse device data and connect to the local controller.
 
         This method:
-        1. Parses functions data into Light/Scene objects and builds
+        1. Parses functions data into device and scene objects and builds
            the internal RSN address registry.
         2. Connects the TCP socket to the hub.
         3. Starts the background listener. The first message is expected
@@ -132,19 +136,19 @@ class Hub:
             self._hub_identity.serial,
             self._hub_identity.firmware,
         )
-        unique_devices = set(self._device_registry.values())
         logger.info(
-            "Device registry: %d relay lights, %d dimmers, %d thermostats with RSN state tracking",
-            sum(1 for d in unique_devices if isinstance(d, Light)),
-            sum(1 for d in unique_devices if isinstance(d, Dimmer)),
-            sum(1 for d in unique_devices if isinstance(d, Thermostat)),
+            "Discovered %d relay lights, %d switches, %d dimmers, %d thermostats",
+            len(self._lights),
+            len(self._switches),
+            len(self._dimmers),
+            len(self._thermostats),
         )
         for addr, device in self._device_registry.items():
             logger.info("  %s addr=%d -> %s", type(device).__name__, addr, device.name)
 
     async def query_state(self) -> None:
         """Query the hub for the current state of all stateful devices."""
-        for device in (*self._lights, *self._dimmers, *self._thermostats):
+        for device in (*self._lights, *self._dimmers, *self._thermostats, *self._switches):
             await device.query_state()
 
     def get_zones(self) -> dict[str, str]:
@@ -154,6 +158,10 @@ class Hub:
     def get_lights(self) -> list[Light]:
         """Return all discovered relay lights."""
         return list(self._lights)
+
+    def get_switches(self) -> list[Relay]:
+        """Return all discovered non-lighting output switches."""
+        return list(self._switches)
 
     def get_dimmers(self) -> list[Dimmer]:
         """Return all discovered dimmers."""
@@ -218,13 +226,14 @@ class Hub:
             logger.debug("RSN matched %s but state unchanged", device.name)
 
     def _parse_devices(self, functions_data: dict) -> None:
-        """Parse the functions JSON into Light, Dimmer, Thermostat, and Scene objects."""
+        """Parse the functions JSON into devices and scenes."""
         functions = functions_data.get("functions", [])
 
         self._zones = self._parse_zones(functions)
         self._lights = self._parse_lights(functions)
         self._dimmers = self._parse_dimmers(functions)
         self._thermostats = self._parse_thermostats(functions)
+        self._switches = self._parse_switches(functions)
         self._scenes = self._parse_scenes(functions)
 
     @staticmethod
@@ -318,6 +327,58 @@ class Hub:
 
 
         return lights
+
+    def _parse_switches(self, functions: list[dict]) -> list[Relay]:
+        """Discover switches only for unambiguous on/off/status triplets."""
+        required = {"outputOn", "outputOff", "outputStatus"}
+        groups: dict[tuple[str, int], dict[str, dict]] = {}
+        ambiguous: set[tuple[str, int]] = set()
+        for func in functions:
+            subtype = func.get("subType")
+            zone_id = func.get("zoneId")
+            subgroup = func.get("subGroupId")
+            address = func.get("address")
+            if (
+                subtype not in required
+                or not zone_id
+                or type(subgroup) is not int
+                or subgroup <= 0
+                or type(address) is not int
+                or address <= 0
+            ):
+                continue
+            key = (zone_id, subgroup)
+            group = groups.setdefault(key, {})
+            if subtype in group and group[subtype]["address"] != address:
+                ambiguous.add(key)
+            group[subtype] = func
+
+        switches: list[Relay] = []
+        for (zone_id, subgroup), group in groups.items():
+            if (zone_id, subgroup) in ambiguous or group.keys() != required:
+                continue
+            on = group["outputOn"]
+            off = group["outputOff"]
+            status = group["outputStatus"]
+            status_address = status["address"]
+            if (
+                len({on["address"], off["address"], status_address}) != 3
+                or status_address in self._device_registry
+            ):
+                continue
+            switch = Relay(
+                unique_id=f"output_{zone_id}_{subgroup}",
+                name=on.get("displayName") or status.get("displayName") or f"Output {subgroup}",
+                zone_id=zone_id,
+                on_address=on["address"],
+                off_address=off["address"],
+                socket_manager=self._socket_manager,
+                relay_address=status_address,
+                zone_name=self._zones.get(zone_id),
+            )
+            switches.append(switch)
+            self._device_registry[status_address] = switch
+        return switches
 
     def _parse_dimmers(self, functions: list[dict]) -> list[Dimmer]:
         """Parse dimmer devices from functions data.
