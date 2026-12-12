@@ -8,6 +8,7 @@ from sensio_lib import (
     Dimmer,
     Hub,
     Light,
+    Sensor,
     SensioApi,
     SensioAuthenticationError,
     SensioConnectionError,
@@ -31,6 +32,7 @@ def _list_devices(
     lights: list[Light],
     dimmers: list[Dimmer],
     thermostats: list[Thermostat],
+    sensors: list[Sensor] | None = None,
 ) -> None:
     print("\n--- Lights ---")
     for i, light in enumerate(lights):
@@ -67,6 +69,12 @@ def _list_devices(
         print(
             f"  [t{i}] {therm.name}  ({therm.state.value}, current={cur}, target={tgt}{pwr}{hum}{err})"
         )
+    if sensors:
+        print("\n--- Sensors ---")
+        for i, sensor in enumerate(sensors):
+            unit = f" {sensor.unit}" if sensor.unit else ""
+            val = f"{sensor.value}{unit}" if sensor.value is not None else "unknown"
+            print(f"  [s{i}] {sensor.name} ({sensor.kind.value}): {val}")
     print()
 
 
@@ -188,13 +196,14 @@ async def main():
             lights = hub.get_lights()
             dimmers = hub.get_dimmers()
             thermostats = hub.get_thermostats()
+            sensors = hub.get_sensors()
             scenes = hub.get_scenes()
 
             logger.info(
-                "Discovered: %d lights, %d dimmers, %d thermostats, %d scenes",
-                len(lights), len(dimmers), len(thermostats), len(scenes),
+                "Discovered: %d lights, %d dimmers, %d thermostats, %d sensors, %d scenes",
+                len(lights), len(dimmers), len(thermostats), len(sensors), len(scenes),
             )
-            _list_devices(lights, dimmers, thermostats)
+            _list_devices(lights, dimmers, thermostats, sensors)
 
             # Interactive control loop
             # Lights: plain number      (0, 1, 2, ...)
@@ -212,7 +221,7 @@ async def main():
                     break
 
                 if choice == "l":
-                    _list_devices(lights, dimmers, thermostats)
+                    _list_devices(lights, dimmers, thermostats, sensors)
                     continue
 
                 if choice.startswith("d") and choice[1:].isdigit():
