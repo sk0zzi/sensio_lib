@@ -11,6 +11,7 @@ from sensio_lib.dimmer import Dimmer
 from sensio_lib.light import Light
 from sensio_lib.message import HubIdentity, parse_hub_identity, parse_rsn_message
 from sensio_lib.scene import Scene
+from sensio_lib.sensor import Sensor, SensorKind
 from sensio_lib.socket_manager import SocketManager
 from sensio_lib.thermostat import Thermostat
 
@@ -36,10 +37,11 @@ class Hub:
         self._lights: list[Light] = []
         self._dimmers: list[Dimmer] = []
         self._thermostats: list[Thermostat] = []
+        self._sensors: list[Sensor] = []
         self._scenes: list[Scene] = []
-        self._device_registry: dict[int, Light | Dimmer | Thermostat] = {}
+        self._device_registry: dict[int, Light | Dimmer | Thermostat | Sensor] = {}
         self._hub_identity: HubIdentity | None = None
-        self._state_callback: Callable[[Light | Dimmer | Thermostat], None] | None = None
+        self._state_callback: Callable[[Light | Dimmer | Thermostat | Sensor], None] | None = None
         self._identity_ready: asyncio.Event | None = None
 
     @property
@@ -48,7 +50,7 @@ class Hub:
         return self._hub_identity
 
     def set_state_callback(
-        self, callback: Callable[[Light | Dimmer | Thermostat], None]
+        self, callback: Callable[[Light | Dimmer | Thermostat | Sensor], None]
     ) -> None:
         """Set the callback invoked when any registered device's state changes.
 
@@ -134,17 +136,18 @@ class Hub:
         )
         unique_devices = set(self._device_registry.values())
         logger.info(
-            "Device registry: %d relay lights, %d dimmers, %d thermostats with RSN state tracking",
+            "Device registry: %d relay lights, %d dimmers, %d thermostats, %d sensors with RSN state tracking",
             sum(1 for d in unique_devices if isinstance(d, Light)),
             sum(1 for d in unique_devices if isinstance(d, Dimmer)),
             sum(1 for d in unique_devices if isinstance(d, Thermostat)),
+            sum(1 for d in unique_devices if isinstance(d, Sensor)),
         )
         for addr, device in self._device_registry.items():
             logger.info("  %s addr=%d -> %s", type(device).__name__, addr, device.name)
 
     async def query_state(self) -> None:
         """Query the hub for the current state of all stateful devices."""
-        for device in (*self._lights, *self._dimmers, *self._thermostats):
+        for device in (*self._lights, *self._dimmers, *self._thermostats, *self._sensors):
             await device.query_state()
 
     def get_zones(self) -> dict[str, str]:
@@ -162,6 +165,10 @@ class Hub:
     def get_thermostats(self) -> list[Thermostat]:
         """Return all discovered thermostats."""
         return list(self._thermostats)
+
+    def get_sensors(self) -> list[Sensor]:
+        """Return all discovered standalone analogue and energy sensors."""
+        return list(self._sensors)
 
     def get_scenes(self) -> list[Scene]:
         """Return all discovered scenes."""
@@ -218,18 +225,19 @@ class Hub:
             logger.debug("RSN matched %s but state unchanged", device.name)
 
     def _parse_devices(self, functions_data: dict) -> None:
-        """Parse the functions JSON into Light, Dimmer, Thermostat, and Scene objects."""
+        """Parse the functions JSON into Light, Dimmer, Thermostat, Sensor, and Scene objects."""
         functions = functions_data.get("functions", [])
 
         self._zones = self._parse_zones(functions)
         self._lights = self._parse_lights(functions)
         self._dimmers = self._parse_dimmers(functions)
         self._thermostats = self._parse_thermostats(functions)
+        self._sensors = self._parse_sensors(functions)
         self._scenes = self._parse_scenes(functions)
 
     @staticmethod
     def _parse_zones(functions: list[dict]) -> dict[str, str]:
-        """Parse zone names from memLightRoomCurSc, HeatMode, and Thermostat entries."""
+        """Parse zone names from memLightRoomCurSc, HeatMode, Thermostat, and HpActSc entries."""
         zones: dict[str, str] = {}
         for func in functions:
             if func.get("subType") != "memLightRoomCurSc":
@@ -239,7 +247,7 @@ class Hub:
             if zone_id and display_name:
                 zones[zone_id] = display_name.removesuffix(" Light Scene").strip()
 
-        # Fallback for heating-only zones that have no memLightRoomCurSc.
+        # Fallback for heating-only / heat-pump zones that have no memLightRoomCurSc.
         for func in functions:
             sub_type = func.get("subType")
             zone_id = func.get("zoneId")
@@ -250,6 +258,8 @@ class Hub:
                 zones[zone_id] = display_name.removesuffix(" Zone Heat Mode").strip()
             elif sub_type == "Thermostat":
                 zones[zone_id] = display_name.removesuffix(" Thermostat").strip()
+            elif sub_type == "HpActSc":
+                zones[zone_id] = display_name.removesuffix(" HP Cur Scene").strip()
 
         return zones
 
@@ -494,6 +504,74 @@ class Hub:
                     self._device_registry[info["humidity_address"]] = thermostat
 
         return thermostats
+
+    def _parse_sensors(self, functions: list[dict]) -> list[Sensor]:
+        """Parse standalone analogue sensors (CEMU power/energy/current, temp, humidity)
+        and whole-house Smart Meter functions from functions data.
+
+        Skips any addresses already registered (e.g. thermostat humidity sensors).
+        """
+        analogue_unit_map: dict[str, tuple[SensorKind, str]] = {
+            "watt": (SensorKind.POWER, "W"),
+            "w": (SensorKind.POWER, "W"),
+            "kwh": (SensorKind.ENERGY, "kWh"),
+            "a": (SensorKind.CURRENT, "A"),
+            "ºc": (SensorKind.TEMPERATURE, "°C"),
+            "°c": (SensorKind.TEMPERATURE, "°C"),
+            "%": (SensorKind.HUMIDITY, "%"),
+        }
+        has_meter_counter = any(
+            func.get("subType") == "MeterCounter" for func in functions
+        )
+        sensors: list[Sensor] = []
+
+        for func in functions:
+            address = func.get("address")
+            if address is None or address in self._device_registry:
+                continue
+
+            sub_type = func.get("subType")
+            zone_id = func.get("zoneId") or ""
+            raw_display = (func.get("displayName") or "").strip()
+            internal_name = (func.get("name") or "").strip()
+
+            kind: SensorKind | None = None
+            unit: str | None = None
+            name = raw_display or internal_name or f"Sensor {address}"
+
+            if sub_type in ("analougeStatus", "NotShow_analougeStatus"):
+                prop_key = (func.get("properties") or "").strip().lower()
+                if prop_key in analogue_unit_map:
+                    kind, unit = analogue_unit_map[prop_key]
+            elif sub_type == "MeterCounter":
+                kind, unit = SensorKind.ENERGY, "kWh"
+                if raw_display in ("", "Meter counter"):
+                    name = "Smart Meter Energy"
+            elif sub_type == "MeterReader" and (
+                has_meter_counter or "smartmeter" in internal_name.lower()
+            ):
+                kind, unit = SensorKind.POWER, "W"
+                if raw_display in ("", "Meter value"):
+                    name = "Smart Meter Power"
+
+            if kind is None:
+                continue
+
+            sensor = Sensor(
+                unique_id=str(address),
+                name=name,
+                zone_id=zone_id,
+                address=address,
+                kind=kind,
+                unit=unit,
+                socket_manager=self._socket_manager,
+                zone_name=self._zones.get(zone_id),
+            )
+            sensors.append(sensor)
+            self._device_registry[address] = sensor
+
+        return sensors
+
     def _parse_scenes(self, functions: list[dict]) -> list[Scene]:
         """Parse house-level scene functions into Scene objects."""
         house_scene_sub_types = {

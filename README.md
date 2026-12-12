@@ -4,7 +4,7 @@
 
 A minimal async library to control Sensio (EOPT Home) smart house systems. Designed for easy integration with Home Assistant.
 
-## Features (v1.6.2)
+## Features (v1.7.0)
 
 - **Unity and HA pilot** — Supports getting devices from both `unity` and `ha-pilot`
 - **Local control & live state feedback** — Sends commands directly to your controller on the LAN and listens to its RSN event stream for real-time state updates (including changes from physical wall switches)
@@ -14,6 +14,7 @@ A minimal async library to control Sensio (EOPT Home) smart house systems. Desig
 - **Lights** — Turn individual relay lights on/off with live state tracking
 - **Dimmers** — Set brightness (`0–100%`) and turn dimmers on/off (restoring previous brightness), with live brightness feedback
 - **Thermostats (Heated Floors)** — Read current/target temperatures, active heating status, power usage (`last_hour_heating`), relative humidity (`humidity`), and error/security mode state (`in_error_mode`), and set target temperatures (`0.5°C` precision)
+- **Energy & Analogue Sensors** — Read live power (`W`), cumulative energy (`kWh`), current (`A`), temperature (`°C`), and humidity (`%`) from CEMU energy sensors, standalone analogue sensors, and Smart Meters (`MeterReader` / `MeterCounter`)
 - **Zones (Rooms)** — Resolves human-readable zone names and exposes `zone_name` on all devices
 - **Scenes** — Activate house-level lighting scenes
 
