@@ -380,13 +380,15 @@ class TestThermostatParsingAndDispatch:
         callback = MagicMock()
         hub.set_state_callback(callback)
 
-        hub._handle_message("RSN 28740 TH_Utebod039 7 1 1 10.000 8.500 0.000")
+        hub._handle_message("RSN 28740 TH_Utebod039 7 1 1 10.000 8.500 -1.500")
 
         t = hub.get_thermostats()[0]
         assert t.state == ThermostatState.HEATING
         assert t.is_heating is True
         assert t.target_temperature == 10.0
         assert t.current_temperature == 8.5
+        assert t.local_offset == -1.5
+        assert t.effective_target_temperature == 8.5
         callback.assert_called_once_with(t)
 
     def test_ssn_response_updates_thermostat(self, hub, sample_functions):

@@ -36,7 +36,7 @@ class RsnMessage:
     SSN messages have the same format and are returned in response to d_obj queries.
     Standard format (7 tokens): RSN <address> <name> <type_code> <flag> <field_a> <field_b>
     Thermostat format (9 tokens, type 7):
-        RSN <address> <name> 7 <flag> <field_a> <field_b> <field_c> <extra>
+        RSN <address> <name> 7 <flag> <field_a> <field_b> <field_c> <field_d>
     """
 
     address: int
@@ -46,6 +46,7 @@ class RsnMessage:
     field_a: float
     field_b: float
     field_c: float = 0.0
+    field_d: float | None = None
 
 
 def parse_hub_identity(raw: str) -> HubIdentity:
@@ -92,7 +93,7 @@ def parse_rsn_message(raw: str) -> RsnMessage | None:
 
     Standard format (7 tokens): ``RSN <address> <name> <type> <flag> <a> <b>``
     Thermostat format (9 tokens, type 7):
-        ``RSN <address> <name> 7 <flag> <is_heating> <target_temp> <current_temp> <extra>``
+        ``RSN <address> <name> 7 <flag> <is_heating> <target_temp> <current_temp> <local_offset>``
     Any other message type returns None.
 
     Args:
@@ -109,8 +110,7 @@ def parse_rsn_message(raw: str) -> RsnMessage | None:
 
     try:
         field_c = float(parts[7]) if len(parts) == 9 else 0.0
-        if len(parts) == 9:
-            float(parts[8])  # Validate trailing float token
+        field_d = float(parts[8]) if len(parts) == 9 else None
         return RsnMessage(
             address=int(parts[1]),
             name=parts[2],
@@ -119,6 +119,7 @@ def parse_rsn_message(raw: str) -> RsnMessage | None:
             field_a=float(parts[5]),
             field_b=float(parts[6]),
             field_c=field_c,
+            field_d=field_d,
         )
     except (ValueError, IndexError):
         return None

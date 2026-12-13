@@ -42,6 +42,7 @@ def _rsn(
     field_a: float,
     field_b: float,
     field_c: float = 0.0,
+    field_d: float | None = None,
 ) -> RsnMessage:
     return RsnMessage(
         address=address,
@@ -51,6 +52,7 @@ def _rsn(
         field_a=field_a,
         field_b=field_b,
         field_c=field_c,
+        field_d=field_d,
     )
 
 
@@ -73,6 +75,8 @@ class TestThermostatInitialState:
         t = _make_thermostat()
         assert t.current_temperature is None
         assert t.target_temperature is None
+        assert t.local_offset is None
+        assert t.effective_target_temperature is None
 
     def test_bounds_and_step(self):
         t = _make_thermostat(min_temp=5.0, max_temp=35.0)
@@ -246,6 +250,54 @@ class TestUpdateFromRsn:
         assert t.is_heating is False
         assert t.target_temperature == 22.0
         assert t.current_temperature == 24.5
+
+    def test_type7_local_offset_and_effective_target(self):
+        t = _make_thermostat()
+        changed = t.update_from_rsn(
+            _rsn(
+                11673,
+                type_code=7,
+                field_a=0.0,
+                field_b=20.0,
+                field_c=17.7,
+                field_d=-3.1,
+            )
+        )
+
+        assert changed is True
+        assert t.target_temperature == 20.0
+        assert t.local_offset == -3.1
+        assert t.effective_target_temperature == 16.9
+
+        # Same values including offset -> no change
+        assert (
+            t.update_from_rsn(
+                _rsn(
+                    11673,
+                    type_code=7,
+                    field_a=0.0,
+                    field_b=20.0,
+                    field_c=17.7,
+                    field_d=-3.1,
+                )
+            )
+            is False
+        )
+
+        # Turning only the local wheel triggers an update
+        changed = t.update_from_rsn(
+            _rsn(
+                11673,
+                type_code=7,
+                field_a=0.0,
+                field_b=20.0,
+                field_c=17.7,
+                field_d=1.3,
+            )
+        )
+        assert changed is True
+        assert t.local_offset == 1.3
+        assert t.effective_target_temperature == 21.3
 
     def test_type7_no_change_returns_false(self):
         t = _make_thermostat()

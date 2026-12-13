@@ -137,8 +137,8 @@ class TestParseRsnMessage:
         assert msg.address == 41302
 
     def test_valid_thermostat_type7_rsn_message(self):
-        """9-token RSN type 7 thermostat message should parse target and current temp."""
-        msg = parse_rsn_message("RSN 19885 TH_Soverom2028 7 1 1 21.000 19.600 0.000")
+        """9-token RSN type 7 thermostat message should parse target, current temp, and offset."""
+        msg = parse_rsn_message("RSN 19885 TH_Soverom2028 7 1 1 21.000 19.600 -1.500")
 
         assert msg is not None
         assert msg.address == 19885
@@ -148,6 +148,7 @@ class TestParseRsnMessage:
         assert msg.field_a == 1.0
         assert msg.field_b == 21.0
         assert msg.field_c == 19.6
+        assert msg.field_d == -1.5
 
     def test_valid_ssn_messages(self):
         """SSN responses to d_obj queries (7-token and 9-token) should parse."""
@@ -156,11 +157,13 @@ class TestParseRsnMessage:
         assert msg7.address == 12812
         assert msg7.type_code == 23
         assert msg7.field_b == 1.0
+        assert msg7.field_d is None
 
-        msg9 = parse_rsn_message("SSN 11673 TH_BadKjeller044 7 1 0 22.00 28.80 0.00")
+        msg9 = parse_rsn_message("SSN 11673 TH_BadKjeller044 7 1 0 22.00 28.80 1.30")
         assert msg9 is not None
         assert msg9.address == 11673
         assert msg9.type_code == 7
         assert msg9.field_a == 0.0
         assert msg9.field_b == 22.0
         assert msg9.field_c == 28.8
+        assert msg9.field_d == 1.3
