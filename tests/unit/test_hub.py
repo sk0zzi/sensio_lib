@@ -9,6 +9,7 @@ from sensio_lib.dimmer import Dimmer, DimmerState
 from sensio_lib.light import Light, LightState
 from sensio_lib.message import HubIdentity, RsnMessage
 from sensio_lib.scene import Scene
+from sensio_lib.sensor import Sensor, SensorKind, SensorState
 from sensio_lib.thermostat import Thermostat, ThermostatState
 
 
@@ -402,6 +403,121 @@ class TestThermostatParsingAndDispatch:
         assert t.state == ThermostatState.IDLE
         assert t.target_temperature == 5.0
         assert t.current_temperature == 7.2
+
+
+class TestSensorParsingAndDispatch:
+    """Tests for _parse_sensors() and RSN/SSN state dispatch for sensors."""
+
+    def test_parse_analogue_cemu_and_environmental_sensors(self, hub):
+        data = {
+            "functions": [
+                # Zone name via memLightRoomCurSc and HpActSc
+                {"address": 801, "subType": "memLightRoomCurSc", "name": "M_KjokkenCurSc", "displayName": "Kjøkken Light Scene", "zoneId": "z-kjokken", "subGroupId": 0, "type": 1, "properties": "", "displayOrder": -1},
+                {"address": 2168, "subType": "HpActSc", "name": "M_ActScVarmepumpe", "displayName": "Varmepumpe HP Cur Scene", "zoneId": "z-vp", "subGroupId": 0, "type": 1, "properties": "", "displayOrder": -1},
+                # Thermostat + humidity (must NOT be duplicated as standalone Sensor)
+                {"address": 11673, "subType": "Thermostat", "name": "TH_Bad", "displayName": "Bad Thermostat", "zoneId": "z-bad", "subGroupId": 0, "type": 8, "properties": "5|35", "displayOrder": -1},
+                {"address": 12860, "subType": "ThermSc", "name": "M_Bad_Sc", "displayName": "Bad Scene", "zoneId": "z-bad", "subGroupId": 0, "type": 2, "properties": "", "displayOrder": -1},
+                {"address": 13701, "subType": "SetHeat", "name": "B_Bad_Set", "displayName": "Bad Set", "zoneId": "z-bad", "subGroupId": 0, "type": 0, "properties": "", "displayOrder": -1},
+                {"address": 11567, "subType": "analougeStatus", "name": "TS_BadFuk", "displayName": "Bad Fuktighet", "zoneId": "z-bad", "subGroupId": 59, "type": 1, "properties": "%", "displayOrder": 6},
+                # CEMU power, energy, current + standalone temp/humidity
+                {"address": 19104, "subType": "analougeStatus", "name": "M_WattOppvaskmaskin", "displayName": "Oppvaskmaskin ", "zoneId": "z-kjokken", "subGroupId": 162, "type": 1, "properties": "Watt", "displayOrder": 28},
+                {"address": 18536, "subType": "analougeStatus", "name": "M_WattOppvaskmaskinEnergi", "displayName": "OppvaskmaskinEnergi", "zoneId": "z-energy", "subGroupId": 167, "type": 1, "properties": "KWh", "displayOrder": 22},
+                {"address": 12409, "subType": "analougeStatus", "name": "TS_Varmepumpekjeller", "displayName": "Varmepumpe kjeller", "zoneId": "z-vp", "subGroupId": 185, "type": 1, "properties": "A", "displayOrder": 12},
+                {"address": 20426, "subType": "analougeStatus", "name": "TS_TempVVfuktvifte", "displayName": "Temp VV fuktvifte", "zoneId": "z-kjokken", "subGroupId": 117, "type": 1, "properties": "ºC", "displayOrder": 78},
+                {"address": 20373, "subType": "analougeStatus", "name": "TS_Fuktighetkjeller", "displayName": "Fuktighet kjeller", "zoneId": "z-kjeller", "subGroupId": 119, "type": 1, "properties": "%", "displayOrder": 76},
+                # Should be ignored (analougeNotShow / empty properties)
+                {"address": 29905, "subType": "analougeNotShow", "name": "S_VarmekabelEnergy", "displayName": "Varmekabel", "zoneId": "z-kjokken", "subGroupId": 92, "type": 1, "properties": "", "displayOrder": 154},
+                {"address": 59487, "subType": "analougeStatus", "name": "TS_UnknownUnit", "displayName": "No unit", "zoneId": "z-bad", "subGroupId": 4, "type": 1, "properties": None, "displayOrder": 212},
+            ]
+        }
+
+        hub._parse_devices(data)
+        sensors = {int(s.unique_id): s for s in hub.get_sensors()}
+
+        assert set(sensors.keys()) == {19104, 18536, 12409, 20426, 20373}
+        assert sensors[19104].name == "Oppvaskmaskin"
+        assert sensors[19104].kind == SensorKind.POWER
+        assert sensors[19104].unit == "W"
+        assert sensors[19104].zone_name == "Kjøkken"
+
+        assert sensors[18536].kind == SensorKind.ENERGY
+        assert sensors[18536].unit == "kWh"
+        assert sensors[18536].zone_name is None
+
+        assert sensors[12409].kind == SensorKind.CURRENT
+        assert sensors[12409].unit == "A"
+        assert sensors[12409].zone_name == "Varmepumpe"
+
+        assert sensors[20426].kind == SensorKind.TEMPERATURE
+        assert sensors[20426].unit == "°C"
+
+        assert sensors[20373].kind == SensorKind.HUMIDITY
+        assert sensors[20373].unit == "%"
+
+        # Thermostat humidity sensor must remain mapped to Thermostat, not duplicated
+        assert isinstance(hub._device_registry[11567], Thermostat)
+        assert 29905 not in hub._device_registry
+        assert 59487 not in hub._device_registry
+
+    def test_smart_meter_parsed_only_when_smart_meter_present(self, hub):
+        # Legacy MeterReader alone (no MeterCounter, no SmartMeter in name) -> ignored
+        legacy_data = {
+            "functions": [
+                {"address": 106386, "subType": "MeterReader", "name": "M_MeterCur", "displayName": "Meter value", "zoneId": "z-house", "subGroupId": 0, "type": 1, "properties": "", "displayOrder": -1},
+            ]
+        }
+        hub._parse_devices(legacy_data)
+        assert hub.get_sensors() == []
+
+        # SmartMeter with MeterReader + MeterCounter -> parsed
+        smart_data = {
+            "functions": [
+                {"address": 803, "subType": "memLightRoomCurSc", "name": "M_HusCurSc", "displayName": "Hus Light Scene", "zoneId": "z-house", "subGroupId": 0, "type": 1, "properties": "", "displayOrder": -1},
+                {"address": 81902, "subType": "MeterReader", "name": "M_CurWattSmartMeter_8C1F64314", "displayName": "Meter value", "zoneId": "z-house", "subGroupId": -1, "type": 1, "properties": "", "displayOrder": -1},
+                {"address": 81950, "subType": "MeterCounter", "name": "M_KwhCountSmartMeter_8C1F6431", "displayName": "Meter counter", "zoneId": "z-house", "subGroupId": -1, "type": 1, "properties": "", "displayOrder": -1},
+            ]
+        }
+        hub._parse_devices(smart_data)
+        sensors = {int(s.unique_id): s for s in hub.get_sensors()}
+        assert set(sensors.keys()) == {81902, 81950}
+        assert sensors[81902].name == "Smart Meter Power"
+        assert sensors[81902].kind == SensorKind.POWER
+        assert sensors[81902].unit == "W"
+        assert sensors[81950].name == "Smart Meter Energy"
+        assert sensors[81950].kind == SensorKind.ENERGY
+        assert sensors[81950].unit == "kWh"
+
+    def test_rsn_dispatches_to_sensor_and_fires_callback(self, hub):
+        data = {
+            "functions": [
+                {"address": 19104, "subType": "analougeStatus", "name": "M_WattOppvaskmaskin", "displayName": "Oppvaskmaskin", "zoneId": "z-kjokken", "subGroupId": 162, "type": 1, "properties": "Watt", "displayOrder": 28},
+            ]
+        }
+        hub._parse_devices(data)
+        hub._hub_identity = HubIdentity(
+            serial="DUMMY", ip="10.0.0.1", mac="00", firmware="1.0", product_id="P1"
+        )
+        callback = MagicMock()
+        hub.set_state_callback(callback)
+
+        hub._handle_message("RSN 19104 M_WattOppvaskmaskin 23 1 0 1525.500")
+
+        s = hub.get_sensors()[0]
+        assert s.state == SensorState.ACTIVE
+        assert s.value == 1525.5
+        callback.assert_called_once_with(s)
+
+    @pytest.mark.asyncio
+    async def test_query_state_includes_sensors(self, hub):
+        data = {
+            "functions": [
+                {"address": 19104, "subType": "analougeStatus", "name": "M_WattOppvaskmaskin", "displayName": "Oppvaskmaskin", "zoneId": "z-kjokken", "subGroupId": 162, "type": 1, "properties": "Watt", "displayOrder": 28},
+            ]
+        }
+        hub._parse_devices(data)
+        with patch.object(hub._socket_manager, "send_command", new_callable=AsyncMock) as mock_send:
+            await hub.query_state()
+        mock_send.assert_called_once_with("d_obj 19104")
 
     @pytest.mark.asyncio
     async def test_hub_query_state_queries_all_stateful_devices(self, hub, sample_functions):
