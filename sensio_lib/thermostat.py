@@ -9,6 +9,7 @@ State is tracked via:
       field_a = heating status (1 = heating, 0 = idle)
       field_b = target temperature (°C)
       field_c = current temperature (°C)
+      field_d = local adjustment wheel offset (°C, about ±3°C)
   - RSN/SSN type 23 messages on the ThermCur address (M_<Name>_Cur), where:
       field_b = active mode index (0 = Comfort, 1 = Saving, 2 = Frost Protect)
   - RSN/SSN type 8 messages on the HeatRelay address (R_<Name>), where:
@@ -85,6 +86,7 @@ class Thermostat(Device):
         self._state = ThermostatState.UNKNOWN
         self._current_temperature: float | None = None
         self._target_temperature: float | None = None
+        self._local_offset: float | None = None
         self._active_mode_index: int = 0
         self._in_error_mode: bool = False
         self._last_hour_heating: float | None = None
@@ -137,6 +139,18 @@ class Thermostat(Device):
     def target_temperature(self) -> float | None:
         """Return the target setpoint temperature (°C), or None if unknown."""
         return self._target_temperature
+
+    @property
+    def local_offset(self) -> float | None:
+        """Return the local adjustment wheel offset on the room thermostat (°C), or None."""
+        return self._local_offset
+
+    @property
+    def effective_target_temperature(self) -> float | None:
+        """Return the setpoint the controller regulates to (target + local offset)."""
+        if self._target_temperature is None or self._local_offset is None:
+            return self._target_temperature
+        return round(self._target_temperature + self._local_offset, 2)
 
     @property
     def min_temp(self) -> float:
@@ -205,17 +219,20 @@ class Thermostat(Device):
             )
             new_target = message.field_b
             new_current = message.field_c
+            new_offset = message.field_d
 
             if (
                 new_state == self._state
                 and new_target == self._target_temperature
                 and new_current == self._current_temperature
+                and new_offset == self._local_offset
             ):
                 return False
 
             self._state = new_state
             self._target_temperature = new_target
             self._current_temperature = new_current
+            self._local_offset = new_offset
             return True
 
         if message.type_code == RSN_TYPE_RELAY:
