@@ -28,6 +28,7 @@ COMMAND_POSTFIX = '\x02'
 RSN_TYPE_THERMOSTAT = 7
 RSN_TYPE_RELAY = 8
 RSN_TYPE_SENSOR = 10   # TS_ analogue sensor values (e.g. relative humidity %)
+RSN_TYPE_INPUT = 11    # IN_ input switches / binary contacts
 RSN_TYPE_DIMMER = 21   # D_ device state (informational, not used for registry dispatch)
 RSN_TYPE_MEMORY = 23   # M_ memory values — used for dim_value and therm_cur address dispatch
 

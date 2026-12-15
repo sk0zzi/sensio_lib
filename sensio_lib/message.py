@@ -47,6 +47,7 @@ class RsnMessage:
     field_b: float
     field_c: float = 0.0
     field_d: float | None = None
+    is_snapshot: bool = False
 
 
 def parse_hub_identity(raw: str) -> HubIdentity:
@@ -120,6 +121,7 @@ def parse_rsn_message(raw: str) -> RsnMessage | None:
             field_b=float(parts[6]),
             field_c=field_c,
             field_d=field_d,
+            is_snapshot=(parts[0] == "SSN"),
         )
     except (ValueError, IndexError):
         return None

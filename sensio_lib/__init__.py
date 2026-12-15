@@ -9,6 +9,7 @@ from sensio_lib.exceptions import (
     SensioException,
 )
 from sensio_lib.hub import Hub
+from sensio_lib.input_event import InputAction, InputEvent
 from sensio_lib.light import Light, LightState
 from sensio_lib.message import HubIdentity
 from sensio_lib.relay import Relay, RelayState
@@ -24,6 +25,8 @@ __all__ = [
     "DimmerState",
     "Hub",
     "HubIdentity",
+    "InputAction",
+    "InputEvent",
     "Light",
     "LightState",
     "Relay",
