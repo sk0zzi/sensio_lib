@@ -8,6 +8,11 @@ from collections.abc import Callable
 
 from sensio_lib.exceptions import SensioConnectionError
 from sensio_lib.dimmer import Dimmer
+from sensio_lib.input_event import (
+    InputEvent,
+    extract_binary_status_names,
+    parse_input_event,
+)
 from sensio_lib.light import Light
 from sensio_lib.message import HubIdentity, parse_hub_identity, parse_rsn_message
 from sensio_lib.relay import Relay
@@ -44,8 +49,10 @@ class Hub:
         self._sensors: list[Sensor] = []
         self._scenes: list[Scene] = []
         self._device_registry: dict[int, StatefulDevice] = {}
+        self._binary_status_names: set[str] = set()
         self._hub_identity: HubIdentity | None = None
         self._state_callback: Callable[[StatefulDevice], None] | None = None
+        self._input_callback: Callable[[InputEvent], None] | None = None
         self._identity_ready: asyncio.Event | None = None
 
     @property
@@ -61,6 +68,12 @@ class Hub:
         Home Assistant uses this to trigger entity state refreshes.
         """
         self._state_callback = callback
+
+    def set_input_callback(
+        self, callback: Callable[[InputEvent], None]
+    ) -> None:
+        """Set the callback invoked when a live type-11 input event arrives."""
+        self._input_callback = callback
 
     async def validate_connection(self) -> HubIdentity:
         """Connect, wait for the hub identity, then disconnect.
@@ -207,14 +220,24 @@ class Hub:
             return
 
         logger.debug(
-            "RSN: addr=%d name=%s type=%d field_a=%.1f field_b=%.1f",
-            message.address, message.name, message.type_code,
-            message.field_a, message.field_b,
+            "%s: addr=%d name=%s type=%d flag=%d field_a=%.1f field_b=%.1f",
+            "SSN" if message.is_snapshot else "RSN",
+            message.address,
+            message.name,
+            message.type_code,
+            message.flag,
+            message.field_a,
+            message.field_b,
         )
 
         # Look up device by address (relays).
         device = self._device_registry.get(message.address)
         if device is None:
+            input_event = parse_input_event(message, self._binary_status_names)
+            if input_event is not None:
+                if self._input_callback is not None:
+                    self._input_callback(input_event)
+                return
             logger.debug(
                 "RSN addr=%d name=%s not in registry (ignored)",
                 message.address, message.name,
@@ -243,6 +266,7 @@ class Hub:
         self._switches = self._parse_switches(functions)
         self._sensors = self._parse_sensors(functions)
         self._scenes = self._parse_scenes(functions)
+        self._binary_status_names = extract_binary_status_names(functions)
 
     @staticmethod
     def _parse_zones(functions: list[dict]) -> dict[str, str]:
