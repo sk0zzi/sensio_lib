@@ -658,7 +658,7 @@ class Hub:
         return sensors
 
     def _parse_scenes(self, functions: list[dict]) -> list[Scene]:
-        """Parse house-level scene functions into Scene objects."""
+        """Parse house-level and custom scene functions into Scene objects."""
         house_scene_sub_types = {
             "house_in": "Home",
             "house_away": "Away",
@@ -668,13 +668,21 @@ class Hub:
         scenes: list[Scene] = []
 
         for func in functions:
-            sub_type = func["subType"]
-            zone_id = func["zoneId"]
-            address = func["address"]
+            sub_type = func.get("subType")
+            zone_id = func.get("zoneId") or ""
+            address = func.get("address")
+            if address is None:
+                continue
 
             if sub_type in house_scene_sub_types:
                 # House-level scene: e.g. house_in -> "House Home"
                 display_name = f"House {house_scene_sub_types[sub_type]}"
+            elif sub_type == "CustomScene":
+                display_name = (
+                    (func.get("displayName") or "").strip()
+                    or (func.get("name") or "").strip()
+                    or f"Custom Scene {address}"
+                )
             else:
                 continue
 
