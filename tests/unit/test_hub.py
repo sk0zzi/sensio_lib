@@ -141,6 +141,24 @@ class TestDeviceParsing:
             "House Home", "House Away", "House Night", "House Vacation",
         }
 
+    def test_parse_custom_scenes(self, hub):
+        """CustomScene entries should be parsed with trimmed names and unique IDs."""
+        data = {
+            "functions": [
+                {"address": 136895, "subType": "CustomScene", "name": "B_Scene_HusALTAV", "displayName": "ALT AV", "zoneId": "z-house", "subGroupId": 18},
+                {"address": 137138, "subType": "CustomScene", "name": "B_Scene_HusALTP", "displayName": "ALT PÅ ", "zoneId": "z-house", "subGroupId": 19},
+                {"address": 137381, "subType": "CustomScene", "name": "B_Scene_Hus60", "displayName": "", "zoneId": "z-house", "subGroupId": 145},
+            ]
+        }
+        hub._parse_devices(data)
+        scenes = hub.get_scenes()
+
+        assert [(s.unique_id, s.name) for s in scenes] == [
+            ("z-house_136895", "ALT AV"),
+            ("z-house_137138", "ALT PÅ"),
+            ("z-house_137381", "B_Scene_Hus60"),
+        ]
+
     def test_no_duplicate_lights(self, hub, sample_functions):
         """Each subGroupId should produce exactly one light."""
         hub._parse_devices(sample_functions)
