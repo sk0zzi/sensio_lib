@@ -15,7 +15,7 @@ State is tracked via:
   - RSN/SSN type 8 messages on the HeatRelay address (R_<Name>), where:
       field_a = relay state (1 = heating, 0 = idle)
   - RSN/SSN type 23 messages on the ErrorMode address (M_<Name>_Error), where:
-      field_b = error/security mode state (1 = error/security mode, 0 = normal)
+      field_b = status code (0 = normal, 1 = error/security mode, 5 = adaptive pre-heating)
   - RSN/SSN type 23 messages on the LastHourHeating address (M_<Name>LastHourHeating), where:
       field_b = heating power usage in Watts (W)
   - RSN/SSN type 10 messages on the humidity sensor address (TS_<Name>), where:
@@ -251,7 +251,7 @@ class Thermostat(Device):
             and self._error_mode_address is not None
             and message.address == self._error_mode_address
         ):
-            new_error_mode = message.field_b > 0
+            new_error_mode = int(round(message.field_b)) == 1
             if new_error_mode == self._in_error_mode:
                 return False
             self._in_error_mode = new_error_mode
