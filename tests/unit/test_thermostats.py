@@ -346,6 +346,14 @@ class TestUpdateFromRsn:
         assert t.current_temperature == 27.5
         assert t.in_error_mode is False
 
+        # Adaptive pre-heating status (5.0) must not trigger error mode
+        changed = t.update_from_rsn(
+            _rsn(13014, type_code=23, field_a=0.0, field_b=5.0)
+        )
+        assert changed is False
+        assert t.in_error_mode is False
+        assert t.current_temperature == 27.5
+
         # Enter error mode -> current_temperature becomes None
         changed = t.update_from_rsn(
             _rsn(13014, type_code=23, field_a=0.0, field_b=1.0)
