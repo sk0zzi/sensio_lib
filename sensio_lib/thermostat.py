@@ -4,6 +4,12 @@ Thermostats require a two-step command sequence to set target temperature:
   1. set_value <therm_sc_address> <mode_index> <temp> — write target setpoint
   2. new_state <set_heat_address> 0                   — trigger the apply
 
+new_state on SetHeat makes the slot written last the active one (seen on an
+SC-1, fw 6.2.0: after ``set_value <sc> 0 <t>`` + ``new_state`` while Saving was
+active, ThermCur went from 1 to 0). A slot that is not active is therefore
+written with set_value alone: the value is stored in ThermSc and the active
+mode and the regulated setpoint stay as they are.
+
 State is tracked via:
   - RSN/SSN type 7 messages on the Thermostat address (TH_<Name>), where:
       field_a = heating status (1 = heating, 0 = idle)
@@ -12,6 +18,11 @@ State is tracked via:
       field_d = local adjustment wheel offset (°C, about ±3°C)
   - RSN/SSN type 23 messages on the ThermCur address (M_<Name>_Cur), where:
       field_b = active mode index (0 = Comfort, 1 = Saving, 2 = Frost Protect)
+  - SSN type 23 messages on the ThermSc address (M_<Name>_Sc), the answer to d_obj:
+      ``SSN <addr> M_<Name>_Sc 23 1 <slot> <comfort> <saving> <frost>``
+      field_b, field_c, field_d = Comfort, Saving and Frost Protect setpoints (°C)
+  - RSN type 23 messages on the ThermSc address after a set_value, where:
+      field_a = slot index written, field_b = its new setpoint (°C)
   - RSN/SSN type 8 messages on the HeatRelay address (R_<Name>), where:
       field_a = relay state (1 = heating, 0 = idle)
   - RSN/SSN type 23 messages on the ErrorMode address (M_<Name>_Error), where:
@@ -24,7 +35,7 @@ State is tracked via:
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import Enum, IntEnum
 from typing import TYPE_CHECKING
 
 from sensio_lib.const import (
@@ -38,6 +49,14 @@ from sensio_lib.socket_manager import SocketManager
 
 if TYPE_CHECKING:
     from sensio_lib.message import RsnMessage
+
+
+class ThermostatMode(IntEnum):
+    """Setpoint slots in ThermSc; the value is the slot index used by set_value."""
+
+    COMFORT = 0
+    SAVING = 1
+    FROST_PROTECTION = 2
 
 
 class ThermostatState(Enum):
@@ -88,6 +107,8 @@ class Thermostat(Device):
         self._target_temperature: float | None = None
         self._local_offset: float | None = None
         self._active_mode_index: int = 0
+        # Setpoint per slot (Comfort, Saving, Frost Protect) from ThermSc; None until read.
+        self._mode_temperatures: list[float | None] = [None, None, None]
         self._in_error_mode: bool = False
         self._last_hour_heating: float | None = None
         self._humidity: float | None = None
@@ -153,6 +174,30 @@ class Thermostat(Device):
         return round(self._target_temperature + self._local_offset, 2)
 
     @property
+    def active_mode(self) -> ThermostatMode:
+        """Return the setpoint slot in use (from ThermCur; Comfort until first read)."""
+        return ThermostatMode(self._active_mode_index)
+
+    def mode_temperature(self, mode: ThermostatMode | int) -> float | None:
+        """Return the setpoint (°C) of a slot, or None until ThermSc has been read."""
+        return self._mode_temperatures[ThermostatMode(mode)]
+
+    @property
+    def comfort_temperature(self) -> float | None:
+        """Return the Comfort setpoint (°C), or None if unknown."""
+        return self.mode_temperature(ThermostatMode.COMFORT)
+
+    @property
+    def saving_temperature(self) -> float | None:
+        """Return the Saving setpoint (°C), or None if unknown."""
+        return self.mode_temperature(ThermostatMode.SAVING)
+
+    @property
+    def frost_protection_temperature(self) -> float | None:
+        """Return the Frost Protect setpoint (°C), or None if unknown."""
+        return self.mode_temperature(ThermostatMode.FROST_PROTECTION)
+
+    @property
     def min_temp(self) -> float:
         """Return the minimum allowed setpoint temperature (°C)."""
         return self._min_temp
@@ -168,23 +213,38 @@ class Thermostat(Device):
         return self.TEMP_STEP
 
     async def set_temperature(self, temperature: float) -> None:
-        """Set the target temperature in 0.5°C increments.
+        """Set the target temperature of the active mode slot in 0.5°C increments.
 
-        Clamps temperature to [min_temp, max_temp], rounds to the nearest
-        0.5°C, and sends the two-step protocol sequence to the active mode
-        slot in ThermSc followed by the SetHeat trigger.
+        See set_mode_temperature; this writes the slot that is in use right now.
         """
+        await self.set_mode_temperature(self._active_mode_index, temperature)
+
+    async def set_mode_temperature(self, mode: ThermostatMode | int, temperature: float) -> None:
+        """Set the setpoint of one slot (Comfort, Saving or Frost Protect), active or not.
+
+        Clamps temperature to [min_temp, max_temp] and rounds to the nearest
+        0.5°C. The active slot gets set_value followed by the SetHeat trigger,
+        so the new setpoint applies at once. Any other slot gets set_value
+        only, so the active mode is not changed (see the module docstring).
+        ThermSc is read back with d_obj afterwards.
+
+        Raises:
+            ValueError: If mode is not a valid slot.
+        """
+        slot = ThermostatMode(mode)
         clamped = max(self._min_temp, min(self._max_temp, float(temperature)))
         rounded = round(clamped * 2) / 2
         await self._socket_manager.send_command(
-            f"set_value {self._therm_sc_address} {self._active_mode_index} {rounded:g}"
+            f"set_value {self._therm_sc_address} {int(slot)} {rounded:g}"
         )
-        await self._socket_manager.send_command(
-            f"new_state {self._set_heat_address} 0"
-        )
+        if slot == self._active_mode_index:
+            await self._socket_manager.send_command(
+                f"new_state {self._set_heat_address} 0"
+            )
+        await self._socket_manager.send_command(f"d_obj {self._therm_sc_address}")
 
     async def query_state(self) -> None:
-        """Query the hub for the current thermostat mode, error state, power usage, humidity, and temperature state."""
+        """Query the hub for the current thermostat mode, error state, power usage, humidity, temperature state and slot setpoints."""
         if self._therm_cur_address is not None:
             await self._socket_manager.send_command(
                 f"d_obj {self._therm_cur_address}"
@@ -204,12 +264,13 @@ class Thermostat(Device):
         await self._socket_manager.send_command(
             f"d_obj {self._thermostat_address}"
         )
+        await self._socket_manager.send_command(f"d_obj {self._therm_sc_address}")
 
     def update_from_rsn(self, message: RsnMessage) -> bool:
         """Update thermostat state from an RSN or SSN message.
 
         Returns True if the state, current_temperature, target_temperature,
-        error mode, last_hour_heating, or humidity changed.
+        error mode, last_hour_heating, humidity, active mode or a slot setpoint changed.
         """
         if message.type_code == RSN_TYPE_THERMOSTAT:
             new_state = (
@@ -279,14 +340,29 @@ class Thermostat(Device):
             self._humidity = new_humidity
             return True
 
+        if message.type_code == RSN_TYPE_MEMORY and message.address == self._therm_sc_address:
+            if message.field_d is not None:
+                new_slots = [message.field_b, message.field_c, message.field_d]
+            else:
+                slot = int(round(message.field_a))
+                if not 0 <= slot <= 2:
+                    return False
+                new_slots = list(self._mode_temperatures)
+                new_slots[slot] = message.field_b
+            if new_slots == self._mode_temperatures:
+                return False
+            self._mode_temperatures = new_slots
+            return True
+
         if (
             message.type_code == RSN_TYPE_MEMORY
             and self._therm_cur_address is not None
             and message.address == self._therm_cur_address
         ):
             mode_idx = int(round(message.field_b))
-            if 0 <= mode_idx <= 2:
+            if 0 <= mode_idx <= 2 and mode_idx != self._active_mode_index:
                 self._active_mode_index = mode_idx
+                return True
             return False
 
         return False

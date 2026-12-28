@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from sensio_lib.message import RsnMessage
-from sensio_lib.thermostat import Thermostat, ThermostatState
+from sensio_lib.thermostat import Thermostat, ThermostatMode, ThermostatState
 
 
 def _make_socket_manager():
@@ -103,9 +103,10 @@ class TestSetTemperature:
         await t.set_temperature(22.0)
 
         calls = sm.send_command.call_args_list
-        assert len(calls) == 2
+        assert len(calls) == 3
         assert calls[0].args[0] == "set_value 12860 0 22"
         assert calls[1].args[0] == "new_state 13701 0"
+        assert calls[2].args[0] == "d_obj 12860"
 
     @pytest.mark.asyncio
     async def test_supports_half_degree_steps(self):
@@ -181,11 +182,12 @@ class TestQueryState:
         await t.query_state()
 
         calls = sm.send_command.call_args_list
-        assert len(calls) == 4
+        assert len(calls) == 5
         assert calls[0].args[0] == "d_obj 12812"
         assert calls[1].args[0] == "d_obj 13014"
         assert calls[2].args[0] == "d_obj 105631"
         assert calls[3].args[0] == "d_obj 11673"
+        assert calls[4].args[0] == "d_obj 12860"
 
     @pytest.mark.asyncio
     async def test_queries_humidity_address_when_configured(self):
@@ -208,6 +210,7 @@ class TestQueryState:
             "d_obj 105631",
             "d_obj 11567",
             "d_obj 11673",
+            "d_obj 12860",
         ]
 
     @pytest.mark.asyncio
@@ -223,7 +226,8 @@ class TestQueryState:
 
         await t.query_state()
 
-        sm.send_command.assert_called_once_with("d_obj 11673")
+        calls = [c.args[0] for c in sm.send_command.call_args_list]
+        assert calls == ["d_obj 11673", "d_obj 12860"]
 
 
 class TestUpdateFromRsn:
@@ -436,3 +440,76 @@ class TestUpdateFromRsn:
             is False
         )
         assert t.humidity == 54.8
+
+
+class TestModeSetpoints:
+    def test_slots_unknown_until_read(self):
+        t = _make_thermostat()
+        assert t.comfort_temperature is None
+        assert t.saving_temperature is None
+        assert t.frost_protection_temperature is None
+        assert t.active_mode == ThermostatMode.COMFORT
+
+    def test_therm_sc_snapshot_updates_slots(self):
+        """SSN <addr> M_<Name>_Sc 23 1 0 <comfort> <saving> <frost> (seen on an SC-1)."""
+        t = _make_thermostat(therm_sc_address=12860)
+        changed = t.update_from_rsn(_rsn(12860, 23, 0.0, 21.0, 18.0, 10.0))
+        assert changed is True
+        assert t.comfort_temperature == 21.0
+        assert t.saving_temperature == 18.0
+        assert t.frost_protection_temperature == 10.0
+        assert t.mode_temperature(ThermostatMode.SAVING) == 18.0
+        assert t.update_from_rsn(_rsn(12860, 23, 0.0, 21.0, 18.0, 10.0)) is False
+
+    def test_therm_sc_rsn_after_set_value_updates_one_slot(self):
+        """RSN <addr> M_<Name>_Sc 23 1 <slot> <value>, sent after set_value."""
+        t = _make_thermostat(therm_sc_address=12860)
+        t.update_from_rsn(_rsn(12860, 23, 1.0, 21.0, 18.0, 10.0))
+        assert t.update_from_rsn(_rsn(12860, 23, 0.0, 21.5)) is True
+        assert (t.comfort_temperature, t.saving_temperature, t.frost_protection_temperature) == (21.5, 18.0, 10.0)
+        assert t.update_from_rsn(_rsn(12860, 23, 7.0, 30.0)) is False
+
+    def test_active_mode_change_is_reported(self):
+        t = _make_thermostat(therm_cur_address=12812)
+        assert t.update_from_rsn(_rsn(12812, 23, 0.0, 1.0)) is True
+        assert t.active_mode == ThermostatMode.SAVING
+        assert t.update_from_rsn(_rsn(12812, 23, 0.0, 1.0)) is False
+
+    @pytest.mark.asyncio
+    async def test_inactive_slot_is_written_without_set_heat(self):
+        """new_state on SetHeat would make the written slot active, so it is not sent."""
+        sm = _make_socket_manager()
+        t = _make_thermostat(therm_sc_address=12860, set_heat_address=13701, socket_manager=sm)
+        t.update_from_rsn(_rsn(12812, 23, 0.0, 0.0))  # Comfort active
+
+        await t.set_mode_temperature(ThermostatMode.SAVING, 17.3)
+
+        calls = [c.args[0] for c in sm.send_command.call_args_list]
+        assert calls == ["set_value 12860 1 17.5", "d_obj 12860"]
+
+    @pytest.mark.asyncio
+    async def test_active_slot_is_written_with_set_heat(self):
+        sm = _make_socket_manager()
+        t = _make_thermostat(therm_sc_address=12860, set_heat_address=13701, socket_manager=sm)
+        t.update_from_rsn(_rsn(12812, 23, 0.0, 1.0))  # Saving active
+
+        await t.set_mode_temperature(ThermostatMode.SAVING, 18)
+
+        calls = [c.args[0] for c in sm.send_command.call_args_list]
+        assert calls == ["set_value 12860 1 18", "new_state 13701 0", "d_obj 12860"]
+
+    @pytest.mark.asyncio
+    async def test_set_temperature_uses_active_slot(self):
+        sm = _make_socket_manager()
+        t = _make_thermostat(therm_cur_address=12812, therm_sc_address=12860, socket_manager=sm)
+        t.update_from_rsn(_rsn(12812, 23, 0.0, 1.0))  # Saving active
+
+        await t.set_temperature(18.0)
+
+        assert sm.send_command.call_args_list[0].args[0] == "set_value 12860 1 18"
+
+    @pytest.mark.asyncio
+    async def test_set_mode_temperature_rejects_unknown_slot(self):
+        t = _make_thermostat()
+        with pytest.raises(ValueError):
+            await t.set_mode_temperature(3, 20.0)
