@@ -23,7 +23,7 @@ class HubIdentity:
 
     serial: str
     ip: str
-    mac: str
+    mac: str  # "" when the hub doesn't send one (older SC-1 firmware)
     firmware: str
     product_id: str
 
@@ -79,7 +79,8 @@ def parse_hub_identity(raw: str) -> HubIdentity:
         return HubIdentity(
             serial=root.attrib["sn"],
             ip=root.attrib["ip"],
-            mac=root.attrib["mac"],
+            # Older SC-1 firmware (e.g. "SC-1 6.2.0-2 Dec 05 2018") sends no mac attribute.
+            mac=root.attrib.get("mac", ""),
             firmware=root.attrib["fw"],
             product_id=root.attrib["pid"],
         )

@@ -26,6 +26,17 @@ class TestParseHubIdentity:
         assert identity.firmware == "etn-spux Jan 01 2024 12:00:00 1.0.0-1"
         assert identity.product_id == "TEST-PRODUCT-001"
 
+    def test_connect_without_mac(self):
+        """Older SC-1 firmware sends no mac attribute; the identity is still valid."""
+        identity = parse_hub_identity(
+            '<connect sn="00-000" ip="10.0.0.1" pname="" pid="TEST-PRODUCT-001"'
+            ' pdate="1000000000" psum="1234" fw="SC-1 6.2.0-2 Dec 05 2018" pin=""/>'
+        )
+        assert identity.serial == "00-000"
+        assert identity.mac == ""
+        assert identity.firmware == "SC-1 6.2.0-2 Dec 05 2018"
+        assert identity.product_id == "TEST-PRODUCT-001"
+
     def test_valid_xml_with_whitespace(self):
         """Leading/trailing whitespace should be handled."""
         identity = parse_hub_identity(f"  {self.VALID_XML}  \n")
