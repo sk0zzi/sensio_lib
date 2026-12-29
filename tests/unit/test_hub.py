@@ -355,6 +355,20 @@ class TestThermostatParsingAndDispatch:
         assert 11567 in hub._device_registry
         assert 11514 not in hub._device_registry
 
+    def test_ssn_therm_sc_updates_slot_setpoints_and_fires_callback(self, hub, sample_functions):
+        hub._parse_devices(sample_functions)
+        hub._hub_identity = HubIdentity(
+            serial="DUMMY", ip="10.0.0.1", mac="00", firmware="1.0", product_id="P1"
+        )
+        callback = MagicMock()
+        hub.set_state_callback(callback)
+
+        hub._handle_message("SSN 28943 M_Utebod039_Sc 23 1 0 21.000 18.000 10.000")
+
+        t = hub.get_thermostats()[0]
+        assert (t.comfort_temperature, t.saving_temperature, t.frost_protection_temperature) == (21.0, 18.0, 10.0)
+        callback.assert_called_once()
+
     def test_rsn_last_hour_heating_updates_thermostat_and_fires_callback(self, hub, sample_functions):
         hub._parse_devices(sample_functions)
         hub._hub_identity = HubIdentity(
@@ -557,6 +571,7 @@ class TestSensorParsingAndDispatch:
             "d_obj 104780",
             "d_obj 11567",
             "d_obj 28740",
+            "d_obj 28943",
         ]
 
 class TestMessageDispatch:

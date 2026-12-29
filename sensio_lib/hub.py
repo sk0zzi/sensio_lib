@@ -577,6 +577,7 @@ class Hub:
                 thermostats.append(thermostat)
 
                 self._device_registry[info["thermostat_address"]] = thermostat
+                self._device_registry[info["therm_sc_address"]] = thermostat
                 if info["therm_cur_address"] is not None:
                     self._device_registry[info["therm_cur_address"]] = thermostat
                 if info["relay_address"] is not None:
