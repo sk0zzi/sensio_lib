@@ -106,7 +106,7 @@ class Thermostat(Device):
         self._current_temperature: float | None = None
         self._target_temperature: float | None = None
         self._local_offset: float | None = None
-        self._active_mode_index: int = 0
+        self._active_mode_index: int | None = None  # from ThermCur; None until read
         # Setpoint per slot (Comfort, Saving, Frost Protect) from ThermSc; None until read.
         self._mode_temperatures: list[float | None] = [None, None, None]
         self._in_error_mode: bool = False
@@ -174,8 +174,10 @@ class Thermostat(Device):
         return round(self._target_temperature + self._local_offset, 2)
 
     @property
-    def active_mode(self) -> ThermostatMode:
-        """Return the setpoint slot in use (from ThermCur; Comfort until first read)."""
+    def active_mode(self) -> ThermostatMode | None:
+        """Return the setpoint slot in use (from ThermCur), or None until it has been read."""
+        if self._active_mode_index is None:
+            return None
         return ThermostatMode(self._active_mode_index)
 
     def mode_temperature(self, mode: ThermostatMode | int) -> float | None:
@@ -215,9 +217,12 @@ class Thermostat(Device):
     async def set_temperature(self, temperature: float) -> None:
         """Set the target temperature of the active mode slot in 0.5°C increments.
 
-        See set_mode_temperature; this writes the slot that is in use right now.
+        Writes the slot in use right now with the SetHeat trigger, so it applies
+        at once. Before ThermCur has been read it falls back to slot 0 (Comfort),
+        as before.
         """
-        await self.set_mode_temperature(self._active_mode_index, temperature)
+        slot = 0 if self._active_mode_index is None else self._active_mode_index
+        await self._write_slot(ThermostatMode(slot), temperature, apply=True)
 
     async def set_mode_temperature(self, mode: ThermostatMode | int, temperature: float) -> None:
         """Set the setpoint of one slot (Comfort, Saving or Frost Protect), active or not.
@@ -226,18 +231,23 @@ class Thermostat(Device):
         0.5°C. The active slot gets set_value followed by the SetHeat trigger,
         so the new setpoint applies at once. Any other slot gets set_value
         only, so the active mode is not changed (see the module docstring).
-        ThermSc is read back with d_obj afterwards.
+        Until ThermCur has been read no slot is assumed active, so SetHeat is
+        not sent. ThermSc is read back with d_obj afterwards.
 
         Raises:
             ValueError: If mode is not a valid slot.
         """
         slot = ThermostatMode(mode)
+        await self._write_slot(slot, temperature, apply=slot == self._active_mode_index)
+
+    async def _write_slot(self, slot: ThermostatMode, temperature: float, *, apply: bool) -> None:
+        """Write one ThermSc slot; with apply, also send SetHeat (makes the slot active)."""
         clamped = max(self._min_temp, min(self._max_temp, float(temperature)))
         rounded = round(clamped * 2) / 2
         await self._socket_manager.send_command(
             f"set_value {self._therm_sc_address} {int(slot)} {rounded:g}"
         )
-        if slot == self._active_mode_index:
+        if apply:
             await self._socket_manager.send_command(
                 f"new_state {self._set_heat_address} 0"
             )

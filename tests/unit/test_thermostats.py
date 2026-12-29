@@ -448,7 +448,7 @@ class TestModeSetpoints:
         assert t.comfort_temperature is None
         assert t.saving_temperature is None
         assert t.frost_protection_temperature is None
-        assert t.active_mode == ThermostatMode.COMFORT
+        assert t.active_mode is None
 
     def test_therm_sc_snapshot_updates_slots(self):
         """SSN <addr> M_<Name>_Sc 23 1 0 <comfort> <saving> <frost> (seen on an SC-1)."""
@@ -513,3 +513,30 @@ class TestModeSetpoints:
         t = _make_thermostat()
         with pytest.raises(ValueError):
             await t.set_mode_temperature(3, 20.0)
+
+
+class TestUnknownActiveMode:
+    @pytest.mark.asyncio
+    async def test_set_mode_temperature_sends_no_set_heat_before_therm_cur_is_read(self):
+        sm = _make_socket_manager()
+        t = _make_thermostat(therm_sc_address=12860, set_heat_address=13701, socket_manager=sm)
+
+        await t.set_mode_temperature(ThermostatMode.COMFORT, 21)
+
+        calls = [c.args[0] for c in sm.send_command.call_args_list]
+        assert calls == ["set_value 12860 0 21", "d_obj 12860"]
+
+    @pytest.mark.asyncio
+    async def test_set_temperature_falls_back_to_slot_0_with_set_heat(self):
+        sm = _make_socket_manager()
+        t = _make_thermostat(therm_sc_address=12860, set_heat_address=13701, socket_manager=sm)
+
+        await t.set_temperature(21)
+
+        calls = [c.args[0] for c in sm.send_command.call_args_list]
+        assert calls == ["set_value 12860 0 21", "new_state 13701 0", "d_obj 12860"]
+
+    def test_first_therm_cur_read_is_a_change(self):
+        t = _make_thermostat(therm_cur_address=12812)
+        assert t.update_from_rsn(_rsn(12812, 23, 0.0, 0.0)) is True
+        assert t.active_mode == ThermostatMode.COMFORT
